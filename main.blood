@@ -137,8 +137,10 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
             let more = added(old, new)
             for line in more { std.sys.Stdio.write_out("$line\n")? }
             if more.is_empty() { 0 } else { 1 }
+        } else if a.len() == 2 && a[0] == "prune" {
+            prune(a[1])?
         } else {
-            std.sys.Stdio.eprintln("usage: permaudit show <manifest> | diff <old> <new>")
+            std.sys.Stdio.eprintln("usage: permaudit show <manifest> | diff <old> <new> | prune <project-folder>")
             2
         }
     }

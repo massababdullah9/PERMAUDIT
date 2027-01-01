@@ -1,0 +1,164 @@
+namespace permaudit
+
+/// One permission in a manifest, and the manifest with that permission removed.
+pub struct Trial {
+    label: str
+    manifest: str
+}
+
+/// Index after the comment or string that starts at `i`, or `i` if neither does.
+fn skip(src: str, i: u64) -> u64 {
+    let n = src.len()
+    let j = i
+    if src.byte(i) == '"' {
+        j = i + 1
+        while j < n && src.byte(j) != '"' { j += 1 }
+        return if j < n { j + 1 } else { n }
+    }
+    if src.byte(i) == '/' && i + 1 < n && src.byte(i + 1) == '/' {
+        while j < n && src.byte(j) != '\n' { j += 1 }
+    }
+    j
+}
+
+/// Position of the next `want` byte at or after `i`, outside comments and strings.
+fn seek(src: str, i: u64, want: u8) -> u64 {
+    let j = i
+    while j < src.len() && src.byte(j) != want {
+        let k = skip(src, j)
+        j = if k == j { j + 1 } else { k }
+    }
+    j
+}
+
+/// Trials for the `Dep`/`Grant` block in `src[start..end]`.
+fn block_trials(src: str, start: u64, end: u64, mut out: Vec<Trial>) {
+    let found = parse(src[start..end])
+    if found.is_empty() { return }
+    let i = start
+    while i < end {
+        let k = skip(src, i)
+        if k != i {
+            i = k
+        } else if src[i..end].starts_with("caps") {
+            let open = seek(src, i, '[')
+            let close = seek(src, open, ']')
+            if close >= end { return }
+            let caps: Vec<str> = []
+            let list = src[open + 1..close].clone()
+            for part in list.split(",") {
+                let c = part.trim()
+                if !c.is_empty() { caps.push(c.clone()) }
+            }
+            for drop in 0..caps.len() {
+                let kept: Vec<str> = []
+                for j in 0..caps.len() {
+                    if j != drop { kept.push(caps[j].clone()) }
+                }
+                let manifest = src[0..open + 1].clone()
+                manifest.push(std.text.join(kept, ", "))
+                manifest.push(src[close..src.len()])
+                let name = caps[drop].replace(".", "")
+                out.push(Trial { label: "${found[0].path}: $name", manifest })
+            }
+            return
+        } else {
+            i += 1
+        }
+    }
+}
+
+pub fn trials(src: str) -> Vec<Trial> {
+    let out: Vec<Trial> = []
+    let i: u64 = 0
+    let n = src.len()
+    while i < n {
+        let k = skip(src, i)
+        if k != i {
+            i = k
+        } else if src[i..n].starts_with("Dep {") || src[i..n].starts_with("Grant {") {
+            let open = seek(src, i, '{')
+            let depth: u64 = 1
+            let j = open + 1
+            while j < n && depth > 0 {
+                let s = skip(src, j)
+                if s != j {
+                    j = s
+                } else {
+                    if src.byte(j) == '{' { depth += 1 }
+                    if src.byte(j) == '}' { depth -= 1 }
+                    j += 1
+                }
+            }
+            block_trials(src, i, j, mut out)
+            i = j
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? {
+        if e.name == ".git" || e.name == ".blood" { continue }
+        let src = std.path.join(from, e.name)
+        let dst = std.path.join(to, e.name)
+        match e.kind {
+            .Dir => copy_tree(src, dst)?,
+            .File => { std.sys.Fs.copy_file(src, dst)? },
+            .Symlink | .Other => {},
+        }
+    }
+}
+
+fn succeeds(dir: str, args: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("blood")
+    for a in args.split(" ") { cmd.args.push(a.clone()) }
+    cmd.cwd = dir.clone()
+    let out: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    out.is_some()
+}
+
+/// `true` when the project in `dir` still locks and checks. The lockfile records
+/// permissions, so it has to be rewritten after each manifest edit.
+fn passes(dir: str) -> bool needs { std.sys.Process } {
+    succeeds(dir, "pkg lock --offline") && succeeds(dir, "check")
+}
+
+/// Removes one permission at a time from a copy of the project and reruns `blood check`.
+pub fn prune(dir: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let file = "package.blood"
+    let original = std.sys.Fs.read_text(std.path.join(dir, file))?
+    // A sibling of the project, so relative `.Path` dependencies still resolve.
+    let tmp = dir.clone()
+    while tmp.ends_with("/") || tmp.ends_with("\\") { tmp = tmp[0..tmp.len() - 1].clone() }
+    if tmp == "." || tmp.is_empty() {
+        std.sys.Stdio.eprintln("run from the parent folder, for example: permaudit prune myproject")
+        return 2
+    }
+    tmp.push(".permaudit-tmp")
+    if std.sys.Fs.exists(tmp)? {
+        std.sys.Stdio.eprintln("$tmp already exists; delete it first")
+        return 2
+    }
+    copy_tree(dir, tmp)?
+    if !passes(tmp) {
+        std.sys.Fs.remove_tree(tmp)?
+        std.sys.Stdio.eprintln("blood check fails before any change (or blood is not on PATH); fix that first")
+        return 2
+    }
+    let unused: u64 = 0
+    let all = trials(original)
+    for t in all {
+        std.sys.write_text(std.path.join(tmp, file), t.manifest)?
+        if passes(tmp) {
+            unused += 1
+            std.sys.Stdio.write_out("${t.label} is not needed\n")?
+        }
+    }
+    std.sys.Fs.remove_tree(tmp)?
+    std.sys.Stdio.write_out("tried ${all.len()} permissions, $unused removable\n")?
+    if unused == 0 { 0 } else { 1 }
+}

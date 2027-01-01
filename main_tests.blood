@@ -20,3 +20,14 @@ test "url in a string is not a comment" {
     let e = parse("Dep { name: \"g\", source: .Git { url: \"https://x.test/g.git\" }, caps: [.Fs] }")
     assert(report(e) == "g: Fs\n")
 }
+
+test "makes one trial per permission" {
+    let t = trials("Package { deps: [Dep { name: \"x\", source: .Blood, caps: [.Clock, .Db] }] }")
+    assert(t.len() == 2)
+    assert(t[1].label == "x: Db")
+    assert(t[1].manifest == "Package { deps: [Dep { name: \"x\", source: .Blood, caps: [.Clock] }] }")
+}
+
+test "ignores commented out grants" {
+    assert(trials("// Dep { name: \"x\", caps: [.Net] }\n").is_empty())
+}
