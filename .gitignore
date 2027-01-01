@@ -1,0 +1,14 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/permaudit
+
+# built binaries
+/permaudit
+/permaudit.exe
+*.pdb

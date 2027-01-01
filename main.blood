@@ -1,0 +1,145 @@
+namespace permaudit
+
+/// One permission line: a direct dependency or a transitive grant.
+pub struct Entry {
+    path: str
+    caps: Vec<str>
+    ffi: bool
+}
+
+fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// Splits a manifest into tokens, dropping comments. Strings keep their opening quote.
+fn tokens(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    let n = src.len()
+    while i < n {
+        let c = src.byte(i)
+        if c == '/' && i + 1 < n && src.byte(i + 1) == '/' {
+            while i < n && src.byte(i) != '\n' { i += 1 }
+        } else if c == '"' {
+            let j = i + 1
+            while j < n && src.byte(j) != '"' { j += 1 }
+            out.push(src[i..j].clone())
+            i = j + 1
+        } else if is_word(c) {
+            let j = i
+            while j < n && is_word(src.byte(j)) { j += 1 }
+            out.push(src[i..j].clone())
+            i = j
+        } else {
+            if c == '{' || c == '}' || c == '[' || c == ']' || c == ':' {
+                out.push(src[i..i + 1].clone())
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+/// Reads the `Dep { .. }` or `Grant { .. }` block whose body starts at `at`.
+fn entry(t: Vec<str>, at: u64, grant: bool) -> Entry {
+    let path = ""
+    let caps: Vec<str> = []
+    let ffi = false
+    let listed = false
+    let fetched = false
+    let depth: u64 = 1
+    let field = ""
+    let i = at
+    while i < t.len() && depth > 0 {
+        let w = t[i].clone()
+        if w == "{" {
+            depth += 1
+        } else if w == "}" {
+            depth -= 1
+        } else if i + 1 < t.len() && t[i + 1] == ":" && depth == 1 {
+            field = w.clone()
+            if field == "caps" { listed = true }
+        } else if w != ":" && w != "[" && w != "]" {
+            if w.starts_with("\"") {
+                let text = w[1..w.len()].clone()
+                if depth == 1 && field == "name" && !grant { path = text.clone() }
+                if field == "via" {
+                    if !path.is_empty() { path.push(" > ") }
+                    path.push(text)
+                }
+            } else if field == "caps" {
+                caps.push(w.clone())
+            } else if field == "allow_ffi" && w == "true" {
+                ffi = true
+            } else if field == "source" && (w == "Blood" || w == "Git") {
+                fetched = true
+            }
+        }
+        i += 1
+    }
+    // A local dependency with no `caps` line is allowed everything.
+    if !grant && !listed && !fetched { caps.push("ALL") }
+    Entry { path, caps, ffi }
+}
+
+pub fn parse(src: str) -> Vec<Entry> {
+    let t = tokens(src)
+    let out: Vec<Entry> = []
+    for i in 0..t.len() {
+        if i + 1 < t.len() && t[i + 1] == "{" && (t[i] == "Dep" || t[i] == "Grant") {
+            out.push(entry(t, i + 2, t[i] == "Grant"))
+        }
+    }
+    out
+}
+
+pub fn report(entries: Vec<Entry>) -> str {
+    let out = ""
+    for e in entries {
+        let caps = std.text.join(e.caps, ", ")
+        if caps.is_empty() { caps = "none" }
+        let flag = if e.ffi { "  [NATIVE CODE: full access]" } else { "" }
+        out.push("${e.path}: $caps$flag\n")
+    }
+    out
+}
+
+/// Access present in `new` but not in `old`, one line per addition.
+pub fn added(old: Vec<Entry>, new: Vec<Entry>) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in new {
+        let before: Vec<str> = []
+        let had_ffi = false
+        for o in old {
+            if o.path == e.path {
+                for c in o.caps { before.push(c.clone()) }
+                had_ffi = had_ffi || o.ffi
+            }
+        }
+        for c in e.caps {
+            if !before.contains(c) && !before.contains("ALL") { out.push("${e.path}: +$c") }
+        }
+        if e.ffi && !had_ffi { out.push("${e.path}: +native code") }
+    }
+    out
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a.len() == 2 && a[0] == "show" {
+            let text = report(parse(std.sys.Fs.read_text(a[1])?))
+            std.sys.Stdio.write_out(text)?
+            0
+        } else if a.len() == 3 && a[0] == "diff" {
+            let old = parse(std.sys.Fs.read_text(a[1])?)
+            let new = parse(std.sys.Fs.read_text(a[2])?)
+            let more = added(old, new)
+            for line in more { std.sys.Stdio.write_out("$line\n")? }
+            if more.is_empty() { 0 } else { 1 }
+        } else {
+            std.sys.Stdio.eprintln("usage: permaudit show <manifest> | diff <old> <new>")
+            2
+        }
+    }
+}

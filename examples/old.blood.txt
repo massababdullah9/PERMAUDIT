@@ -1,0 +1,7 @@
+Package {
+    name: "demo"
+    deps: [
+        Dep { name: "csv", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock] }
+    ]
+}

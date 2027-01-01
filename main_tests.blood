@@ -1,0 +1,22 @@
+namespace permaudit
+
+test "reads deps and grants" {
+    let e = parse("Package { deps: [Dep { name: \"http\", source: .Blood, caps: [.Net] }] grants: [Grant { via: [\"http\", \"tls\"], source: .Blood, caps: [.Fs] }] }")
+    assert(report(e) == "http: Net\nhttp > tls: Fs\n")
+}
+
+test "flags new access and native code" {
+    let old = parse("Dep { name: \"x\", source: .Blood }")
+    let new = parse("Dep { name: \"x\", source: .Blood, caps: [.Net], allow_ffi: true } // Dep { name: \"no\" }")
+    assert(added(old, new).len() == 2)
+    assert(added(new, old).is_empty())
+}
+
+test "local dependency without caps gets everything" {
+    assert(report(parse("Dep { name: \"lib\" }")) == "lib: ALL\n")
+}
+
+test "url in a string is not a comment" {
+    let e = parse("Dep { name: \"g\", source: .Git { url: \"https://x.test/g.git\" }, caps: [.Fs] }")
+    assert(report(e) == "g: Fs\n")
+}
